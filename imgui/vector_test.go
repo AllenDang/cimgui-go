@@ -1,6 +1,73 @@
 package imgui
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+)
+
+// The draw data's command lists, read through Slice, are the windows' own
+// draw lists: each element's CData is the pointer Dear ImGui keeps for a
+// window, and its command count reads through it. The count is the
+// vector's Size: CmdBuffer is a vector of structs, which Slice can't give
+// yet (#492).
+func TestVectorOfPointersCmdLists(t *testing.T) {
+	ctx := CreateContext()
+	defer DestroyContextV(ctx)
+	io := CurrentIO()
+	io.SetIniFilename("") // no imgui.ini
+	io.SetBackendFlags(io.BackendFlags() | BackendFlagsRendererHasTextures)
+	io.SetDisplaySize(Vec2{X: 640, Y: 360})
+
+	var a, b *DrawList
+	for range 3 {
+		NewFrame()
+		Begin("a")
+		Text("one")
+		a = WindowDrawList()
+		End()
+		Begin("b")
+		Text("two")
+		b = WindowDrawList()
+		End()
+		Render()
+		tex := io.Fonts().TexData() // the atlas, done as a backend would
+		if tex.Status() == TextureStatusWantCreate {
+			tex.SetTexID(TextureID(1))
+		}
+		tex.SetStatus(TextureStatusOK)
+	}
+
+	lists := CurrentDrawData().CmdLists().Slice()
+	if len(lists) != 2 || lists[0].CData != a.CData || lists[1].CData != b.CData {
+		t.Fatalf("CmdLists gives %d lists, want the two windows' own", len(lists))
+	}
+	for i, l := range lists {
+		if l.CmdBuffer().Size == 0 {
+			t.Errorf("draw list %d has no commands", i)
+		}
+	}
+}
+
+// Each wrapper a vector of pointers is read into is exactly one pointer in
+// size, as the C array's elements are: a field added to one would have
+// Slice misread the array.
+func TestVectorOfPointersElementSize(t *testing.T) {
+	for name, size := range map[string]uintptr{
+		"DrawList":           unsafe.Sizeof(DrawList{}),
+		"DrawListSharedData": unsafe.Sizeof(DrawListSharedData{}),
+		"Font":               unsafe.Sizeof(Font{}),
+		"FontAtlas":          unsafe.Sizeof(FontAtlas{}),
+		"FontConfig":         unsafe.Sizeof(FontConfig{}),
+		"TextureData":        unsafe.Sizeof(TextureData{}),
+		"Viewport":           unsafe.Sizeof(Viewport{}),
+		"ViewportP":          unsafe.Sizeof(ViewportP{}),
+		"Window":             unsafe.Sizeof(Window{}),
+	} {
+		if size != unsafe.Sizeof(uintptr(0)) {
+			t.Errorf("%s is %d bytes, not one pointer", name, size)
+		}
+	}
+}
 
 // A vector of pointers gives every element through Slice: once the font
 // atlas moves to a new texture, the draw data and the platform IO both list
